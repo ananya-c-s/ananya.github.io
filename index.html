@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, user-scalable=no" />
+<title>Budget Buddy</title>
+<link rel="manifest" href="manifest.json" />
+<meta name="theme-color" content="#211D33" />
+<link rel="icon" href="icons/icon-192.png" />
+<link rel="apple-touch-icon" href="icons/icon-192.png" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: 'Inter', sans-serif; background: #F6F5FA; color: #241F3D; }
+  @keyframes pulseGauge { 0%,100% { filter: drop-shadow(0 0 0 rgba(228,87,46,0)); } 50% { filter: drop-shadow(0 0 6px rgba(228,87,46,0.55)); } }
+  @keyframes slideUp { from { transform: translateY(12px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useMemo, useRef, useCallback } = React;
+
+const DEFAULT_CATEGORIES = [
+  { id: "groceries", name: "Groceries", emoji: "🛒", color: "#2FBF8F" },
+  { id: "transport", name: "Transport", emoji: "🚕", color: "#6C5CE7" },
+  { id: "shopping", name: "Shopping", emoji: "🛍️", color: "#E4572E" },
+  { id: "bills", name: "Bills", emoji: "🏠", color: "#F5A623" },
+  { id: "fun", name: "Fun", emoji: "🎉", color: "#17A2B8" },
+  { id: "other", name: "Other", emoji: "💰", color: "#8895A7" },
+];
+const DEFAULT_BUDGETS = { groceries: 400, transport: 150, shopping: 200, bills: 1200, fun: 250, other: 100 };
+const PALETTE = ["#2FBF8F", "#6C5CE7", "#E4572E", "#F5A623", "#17A2B8", "#8895A7", "#D4537E", "#639922"];
+
+const uid = () => Math.random().toString(36).slice(2, 10);
+const todayStr = () => new Date().toISOString().slice(0, 10);
+const monthKey = (d) => d.slice(0, 7);
+const fmt = (n) => `CA$${Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+function gaugeColor(pct) {
+  if (pct >= 100) return "#E4572E";
+  if (pct >= 70) return "#F5A623";
+  return "#2FBF8F";
+}
+
+function load(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch (e) {
+    return fallback;
+  }
+}
+function save(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
+}
+
+function Gauge({ pct, color, size = 72 }) {
+  const r = (size - 10) / 2;
+  const c = 2 * Math.PI * r;
+  const clamped = Math.min(pct, 100);
+  const dash = (clamped / 100) * c;
+  const pulse = pct >= 90;
+  return (
+    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} style={pulse ? { animation: "pulseGauge 1.4s ease-in-out infinite" } : undefined}>
+      <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="#EDEBF7" strokeWidth="8" />
+      <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={color} strokeWidth="8" strokeLinecap="round"
+        strokeDasharray={`${dash} ${c - dash}`} transform={`rotate(-90 ${size / 2} ${size / 2})`}
+        style={{ transition: "stroke-dasharray 0.5s ease, stroke 0.5s ease" }} />
+      <text x="50%" y="52%" textAnchor="middle" dominantBaseline="middle" fontFamily="JetBrains Mono, monospace" fontSize="15" fontWeight="600" fill="#241F3D">
+        {Math.round(pct)}%
+      </text>
+    </svg>
+  );
+}
+
+function DonutChart({ data, size = 150 }) {
+  const total = data.reduce((a, d) => a + d.value, 0);
+  const r = 55, strokeWidth = 24, c = 2 * Math.PI * r;
+  let offset = 0;
+  if (total <= 0) return null;
+  return (
+    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
+      <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="#EDEBF7" strokeWidth={strokeWidth} />
+      {data.map((d, i) => {
+        const frac = d.value / total;
+        const dash = frac * c;
+        const el = (
+          <circle key={i} cx={size / 2} cy={size / 2} r={r} fill="none" stroke={d.color} strokeWidth={strokeWidth}
+            strokeDasharray={`${dash} ${c - dash}`} strokeDashoffset={-offset}
+            transform={`rotate(-90 ${size / 2} ${size / 2})`} />
+        );
+        offset += dash;
+        return el;
+      })}
+    </svg>
+  );
+}
+
+function BarChart({ data, height = 110 }) {
+  const max = Math.max(1, ...data.map((d) => d.total));
+  return (
+    <div style={{ display: "flex", alignItems: "flex-end", gap: 3, height, padding: "0 2px" }}>
+      {data.map((d, i) => (
+        <div key={i} title={`${d.label}: ${fmt(d.total)}`} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "flex-end", height: "100%" }}>
+          <div style={{ width: "70%", background: "#6C5CE7", borderRadius: "4px 4px 0 0", height: `${Math.max(3, (d.total / max) * (height - 18))}px`, transition: "height 0.3s ease" }} />
+          {i % 3 === 0 && <span style={{ fontSize: 8.5, color: "#9490A8", marginTop: 4 }}>{d.label}</span>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function App() {
+  const [categories, setCategories] = useState(() => load("bb_categories", DEFAULT_CATEGORIES));
+  const [transactions, setTransactions] = useState(() => load("bb_transactions", []));
+  const [budgets, setBudgets] = useState(() => load("bb_budgets", DEFAULT_BUDGETS));
+  const [showAdd, setShowAdd] = useState(false);
+  const [showBudgets, setShowBudgets] = useState(false);
+  const [toast, setToast] = useState(null);
+  const fileRef = useRef(null);
+  const toastTimer = useRef(null);
+
+  const [form, setForm] = useState({ categoryId: categories[0]?.id, amount: "", note: "", date: todayStr() });
+  const [catDraft, setCatDraft] = useState(categories);
+  const [budgetDraft, setBudgetDraft] = useState(budgets);
+
+  useEffect(() => save("bb_categories", categories), [categories]);
+  useEffect(() => save("bb_transactions", transactions), [transactions]);
+  useEffect(() => save("bb_budgets", budgets), [budgets]);
+
+  useEffect(() => { setCatDraft(categories); setBudgetDraft(budgets); }, [showBudgets]);
+
+  const showToast = useCallback((message, type = "info") => {
+    clearTimeout(toastTimer.current);
+    setToast({ message, type });
+    toastTimer.current = setTimeout(() => setToast(null), 4500);
+  }, []);
+
+  const thisMonth = monthKey(todayStr());
+  const monthTx = useMemo(() => transactions.filter((t) => monthKey(t.date) === thisMonth), [transactions, thisMonth]);
+
+  const spentByCategory = useMemo(() => {
+    const m = {};
+    categories.forEach((c) => (m[c.id] = 0));
+    monthTx.forEach((t) => (m[t.categoryId] = (m[t.categoryId] || 0) + t.amount));
+    return m;
+  }, [monthTx, categories]);
+
+  const totalSpent = Object.values(spentByCategory).reduce((a, b) => a + b, 0);
+  const totalBudget = Object.values(budgets).reduce((a, b) => a + b, 0);
+
+  const pieData = categories.filter((c) => spentByCategory[c.id] > 0).map((c) => ({ name: c.name, value: spentByCategory[c.id], color: c.color }));
+
+  const last14 = useMemo(() => {
+    const days = [];
+    for (let i = 13; i >= 0; i--) {
+      const d = new Date();
+      d.setDate(d.getDate() - i);
+      const ds = d.toISOString().slice(0, 10);
+      const total = transactions.filter((t) => t.date === ds).reduce((a, t) => a + t.amount, 0);
+      days.push({ label: d.toLocaleDateString(undefined, { day: "numeric", month: "short" }), total });
+    }
+    return days;
+  }, [transactions]);
+
+  function addTransaction() {
+    const amount = parseFloat(form.amount);
+    if (!amount || amount <= 0) { showToast("Enter a valid amount.", "warn"); return; }
+    const tx = { id: uid(), categoryId: form.categoryId, amount, note: form.note.trim(), date: form.date };
+    setTransactions((prev) => [tx, ...prev]);
+    setShowAdd(false);
+
+    const cat = categories.find((c) => c.id === form.categoryId);
+    const newSpent = (spentByCategory[form.categoryId] || 0) + amount;
+    const limit = budgets[form.categoryId] || 0;
+    const pct = limit > 0 ? (newSpent / limit) * 100 : 0;
+    if (limit > 0 && pct >= 100) showToast(`${cat.emoji} You're ${fmt(newSpent - limit)} over your ${cat.name} budget.`, "danger");
+    else if (limit > 0 && pct >= 90) showToast(`${cat.emoji} Heads up — you're at ${Math.round(pct)}% of your ${cat.name} budget.`, "warn");
+    else showToast(`Saved ${fmt(amount)} to ${cat.name}.`, "ok");
+
+    setForm({ categoryId: categories[0]?.id, amount: "", note: "", date: todayStr() });
+  }
+
+  function deleteTransaction(id) { setTransactions((prev) => prev.filter((t) => t.id !== id)); }
+
+  function addCategory() {
+    const id = "cat_" + uid();
+    setCatDraft((d) => [...d, { id, name: "New", emoji: "✨", color: PALETTE[d.length % PALETTE.length] }]);
+    setBudgetDraft((d) => ({ ...d, [id]: 0 }));
+  }
+  function removeCategory(id) {
+    setCatDraft((d) => d.filter((c) => c.id !== id));
+  }
+  function saveCategoriesAndBudgets() {
+    setCategories(catDraft);
+    setBudgets(budgetDraft);
+    setShowBudgets(false);
+    showToast("Categories and budgets updated.", "ok");
+  }
+
+  function exportBackup() {
+    const payload = { version: 2, exportedAt: new Date().toISOString(), categories, transactions, budgets };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = `expense-backup-${todayStr()}.json`;
+    document.body.appendChild(a); a.click(); a.remove();
+    URL.revokeObjectURL(url);
+    showToast("Backup file downloaded — save it to Google Drive.", "ok");
+  }
+
+  function restoreBackup(e) {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const data = JSON.parse(reader.result);
+        if (!Array.isArray(data.transactions)) throw new Error("bad file");
+        setTransactions(data.transactions);
+        if (data.budgets) setBudgets(data.budgets);
+        if (data.categories) setCategories(data.categories);
+        showToast("Backup restored.", "ok");
+      } catch (err) { showToast("That file doesn't look like a valid backup.", "danger"); }
+    };
+    reader.readAsText(file);
+    e.target.value = "";
+  }
+
+  const recentTx = transactions.slice(0, 8);
+
+  return (
+    <div style={{ minHeight: "100vh", paddingBottom: "6rem" }}>
+      <div style={{ padding: "1.5rem 1.25rem 1rem", maxWidth: 480, margin: "0 auto" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <h1 style={{ fontFamily: "'Baloo 2', sans-serif", fontSize: 26, fontWeight: 700, margin: 0, color: "#211D33" }}>Budget Buddy</h1>
+          <button onClick={() => setShowBudgets(true)} aria-label="Edit categories and budgets"
+            style={{ background: "#fff", border: "1px solid #E3E0F0", borderRadius: 999, width: 40, height: 40, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 18 }}>
+            ⚙️
+          </button>
+        </div>
+        <p style={{ margin: "6px 0 0", fontSize: 12.5, color: "#7A7690" }}>Saved on this device · back up regularly</p>
+      </div>
+
+      <div style={{ maxWidth: 480, margin: "0 auto", padding: "0 1.25rem" }}>
+        <div style={{ background: "#211D33", borderRadius: 20, padding: "1.25rem 1.4rem", color: "#fff", marginBottom: "1.25rem" }}>
+          <p style={{ margin: 0, fontSize: 13, color: "#B8B3D6" }}>Spent this month</p>
+          <p style={{ margin: "2px 0 0", fontFamily: "'JetBrains Mono', monospace", fontSize: 30, fontWeight: 600 }}>{fmt(totalSpent)}</p>
+          <p style={{ margin: "4px 0 0", fontSize: 13, color: "#B8B3D6" }}>of {fmt(totalBudget)} budgeted</p>
+        </div>
+
+        {pieData.length > 0 && (
+          <div style={{ background: "#fff", borderRadius: 16, padding: "1rem", marginBottom: "1rem", border: "1px solid #ECE9F6" }}>
+            <p style={{ margin: "0 0 4px", fontSize: 13, fontWeight: 600, color: "#534AB7" }}>Where it's going</p>
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              <DonutChart data={pieData} />
+              <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 6 }}>
+                {pieData.map((d, i) => (
+                  <div key={i} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+                    <span style={{ width: 8, height: 8, borderRadius: 99, background: d.color, display: "inline-block" }} />
+                    <span style={{ color: "#4A4560" }}>{d.name}</span>
+                    <span style={{ marginLeft: "auto", fontFamily: "'JetBrains Mono', monospace", fontSize: 11.5, color: "#8B87A0" }}>{fmt(d.value)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div style={{ background: "#fff", borderRadius: 16, padding: "1rem", marginBottom: "1.25rem", border: "1px solid #ECE9F6" }}>
+          <p style={{ margin: "0 0 8px", fontSize: 13, fontWeight: 600, color: "#534AB7" }}>Last 14 days</p>
+          <BarChart data={last14} />
+        </div>
+
+        <p style={{ fontSize: 13, fontWeight: 600, color: "#534AB7", margin: "0 0 8px" }}>Budgets</p>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: "1.5rem" }}>
+          {categories.map((c) => {
+            const spent = spentByCategory[c.id] || 0;
+            const limit = budgets[c.id] || 0;
+            const pct = limit > 0 ? (spent / limit) * 100 : 0;
+            return (
+              <div key={c.id} style={{ background: "#fff", border: "1px solid #ECE9F6", borderRadius: 16, padding: "0.85rem", display: "flex", alignItems: "center", gap: 10 }}>
+                <Gauge pct={pct} color={gaugeColor(pct)} />
+                <div style={{ minWidth: 0 }}>
+                  <p style={{ margin: 0, fontSize: 13, fontWeight: 500 }}>{c.emoji} {c.name}</p>
+                  <p style={{ margin: "2px 0 0", fontSize: 11.5, color: "#8B87A0", fontFamily: "'JetBrains Mono', monospace" }}>{fmt(spent)} / {fmt(limit)}</p>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <p style={{ fontSize: 13, fontWeight: 600, color: "#534AB7", margin: "0 0 8px" }}>Recent</p>
+        <div style={{ marginBottom: "1.5rem" }}>
+          {recentTx.length === 0 && <p style={{ fontSize: 13, color: "#9490A8" }}>No expenses logged yet. Tap + to add one.</p>}
+          {recentTx.map((t) => {
+            const c = categories.find((cc) => cc.id === t.categoryId) || { emoji: "💰", name: "Deleted" };
+            return (
+              <div key={t.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0.6rem 0", borderBottom: "1px solid #EFEDF7" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                  <span style={{ fontSize: 20 }}>{c.emoji}</span>
+                  <div style={{ minWidth: 0 }}>
+                    <p style={{ margin: 0, fontSize: 13.5, fontWeight: 500 }}>{t.note || c.name}</p>
+                    <p style={{ margin: 0, fontSize: 11.5, color: "#9490A8" }}>{t.date}</p>
+                  </div>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 13.5, fontWeight: 600 }}>{fmt(t.amount)}</span>
+                  <button onClick={() => deleteTransaction(t.id)} aria-label="Delete" style={{ background: "none", border: "none", color: "#C9C5DC", fontSize: 16, padding: 2 }}>✕</button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div style={{ background: "#fff", border: "1px solid #ECE9F6", borderRadius: 16, padding: "1rem", marginBottom: "2rem" }}>
+          <p style={{ margin: "0 0 4px", fontSize: 13, fontWeight: 600 }}>Back up your data</p>
+          <p style={{ margin: "0 0 10px", fontSize: 12, color: "#8B87A0" }}>Download a backup file and save it to Google Drive. Restore it any time, on any device.</p>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button onClick={exportBackup} style={{ flex: 1, background: "#211D33", color: "#fff", border: "none", borderRadius: 10, padding: "0.6rem", fontSize: 13, fontWeight: 500 }}>⬇ Back up</button>
+            <button onClick={() => fileRef.current && fileRef.current.click()} style={{ flex: 1, background: "#fff", color: "#211D33", border: "1px solid #D8D4EC", borderRadius: 10, padding: "0.6rem", fontSize: 13, fontWeight: 500 }}>⬆ Restore</button>
+            <input ref={fileRef} type="file" accept="application/json" onChange={restoreBackup} style={{ display: "none" }} />
+          </div>
+        </div>
+      </div>
+
+      <button onClick={() => setShowAdd(true)} aria-label="Add expense"
+        style={{ position: "fixed", bottom: 24, right: 24, width: 58, height: 58, borderRadius: 999, background: "#2FBF8F", border: "none", boxShadow: "0 6px 16px rgba(47,191,143,0.4)", fontSize: 28, color: "#fff" }}>
+        +
+      </button>
+
+      {toast && (
+        <div style={{ position: "fixed", left: "50%", bottom: 96, transform: "translateX(-50%)", maxWidth: 340, width: "88%",
+          background: toast.type === "danger" ? "#4A1B0C" : toast.type === "warn" ? "#412402" : "#0F6E56",
+          color: "#fff", borderRadius: 12, padding: "0.7rem 0.9rem", fontSize: 13, animation: "slideUp 0.25s ease", boxShadow: "0 8px 20px rgba(0,0,0,0.18)" }}>
+          {toast.message}
+        </div>
+      )}
+
+      {showAdd && (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(33,29,51,0.5)", display: "flex", alignItems: "flex-end", justifyContent: "center", zIndex: 50 }} onClick={() => setShowAdd(false)}>
+          <div onClick={(e) => e.stopPropagation()} style={{ background: "#fff", borderRadius: "20px 20px 0 0", padding: "1.25rem 1.25rem 1.5rem", width: "100%", maxWidth: 480, animation: "slideUp 0.25s ease" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+              <h2 style={{ fontFamily: "'Baloo 2', sans-serif", fontSize: 19, margin: 0 }}>Add expense</h2>
+              <button onClick={() => setShowAdd(false)} style={{ background: "none", border: "none", fontSize: 18 }}>✕</button>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8, marginBottom: 14 }}>
+              {categories.map((c) => (
+                <button key={c.id} onClick={() => setForm((f) => ({ ...f, categoryId: c.id }))}
+                  style={{ padding: "0.6rem 0.3rem", borderRadius: 12, border: form.categoryId === c.id ? `2px solid ${c.color}` : "1px solid #E3E0F0",
+                    background: form.categoryId === c.id ? "#F6F5FA" : "#fff", fontSize: 11.5, display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
+                  <span style={{ fontSize: 18 }}>{c.emoji}</span>{c.name}
+                </button>
+              ))}
+            </div>
+            <label style={{ fontSize: 12, color: "#7A7690", fontWeight: 500 }}>Amount (CAD)</label>
+            <input type="number" inputMode="decimal" placeholder="0.00" value={form.amount}
+              onChange={(e) => setForm((f) => ({ ...f, amount: e.target.value }))}
+              style={{ width: "100%", fontSize: 22, fontFamily: "'JetBrains Mono', monospace", padding: "0.6rem 0", border: "none", borderBottom: "2px solid #E3E0F0", marginBottom: 14, outline: "none" }} />
+            <label style={{ fontSize: 12, color: "#7A7690", fontWeight: 500 }}>Note (optional)</label>
+            <input type="text" placeholder="e.g. Shein order" value={form.note}
+              onChange={(e) => setForm((f) => ({ ...f, note: e.target.value }))}
+              style={{ width: "100%", fontSize: 14, padding: "0.55rem 0.7rem", border: "1px solid #E3E0F0", borderRadius: 10, marginBottom: 14 }} />
+            <label style={{ fontSize: 12, color: "#7A7690", fontWeight: 500 }}>Date</label>
+            <input type="date" value={form.date} onChange={(e) => setForm((f) => ({ ...f, date: e.target.value }))}
+              style={{ width: "100%", fontSize: 14, padding: "0.55rem 0.7rem", border: "1px solid #E3E0F0", borderRadius: 10, marginBottom: 18 }} />
+            <button onClick={addTransaction} style={{ width: "100%", background: "#2FBF8F", color: "#fff", border: "none", borderRadius: 12, padding: "0.75rem", fontSize: 15, fontWeight: 600 }}>✓ Save expense</button>
+          </div>
+        </div>
+      )}
+
+      {showBudgets && (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(33,29,51,0.5)", display: "flex", alignItems: "flex-end", justifyContent: "center", zIndex: 50 }} onClick={() => setShowBudgets(false)}>
+          <div onClick={(e) => e.stopPropagation()} style={{ background: "#fff", borderRadius: "20px 20px 0 0", padding: "1.25rem 1.25rem 1.5rem", width: "100%", maxWidth: 480, maxHeight: "85vh", overflowY: "auto", animation: "slideUp 0.25s ease" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+              <h2 style={{ fontFamily: "'Baloo 2', sans-serif", fontSize: 19, margin: 0 }}>Categories and budgets</h2>
+              <button onClick={() => setShowBudgets(false)} style={{ background: "none", border: "none", fontSize: 18 }}>✕</button>
+            </div>
+            {catDraft.map((c) => (
+              <div key={c.id} style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 10 }}>
+                <input value={c.emoji} onChange={(e) => setCatDraft((d) => d.map((x) => x.id === c.id ? { ...x, emoji: e.target.value } : x))}
+                  style={{ width: 38, fontSize: 16, textAlign: "center", padding: "0.4rem 0", border: "1px solid #E3E0F0", borderRadius: 8 }} />
+                <input value={c.name} onChange={(e) => setCatDraft((d) => d.map((x) => x.id === c.id ? { ...x, name: e.target.value } : x))}
+                  style={{ flex: 1, fontSize: 13.5, padding: "0.45rem 0.6rem", border: "1px solid #E3E0F0", borderRadius: 8, minWidth: 0 }} />
+                <input type="number" value={budgetDraft[c.id] ?? 0}
+                  onChange={(e) => setBudgetDraft((d) => ({ ...d, [c.id]: parseFloat(e.target.value) || 0 }))}
+                  style={{ width: 82, fontSize: 13, fontFamily: "'JetBrains Mono', monospace", padding: "0.4rem 0.5rem", border: "1px solid #E3E0F0", borderRadius: 8, textAlign: "right" }} />
+                <button onClick={() => removeCategory(c.id)} aria-label="Remove category" style={{ background: "none", border: "none", color: "#C9C5DC", fontSize: 16 }}>✕</button>
+              </div>
+            ))}
+            <button onClick={addCategory} style={{ width: "100%", background: "#F6F5FA", color: "#534AB7", border: "1px dashed #C9C2F0", borderRadius: 10, padding: "0.55rem", fontSize: 13, fontWeight: 500, marginBottom: 14 }}>+ Add category</button>
+            <button onClick={saveCategoriesAndBudgets} style={{ width: "100%", background: "#211D33", color: "#fff", border: "none", borderRadius: 12, padding: "0.75rem", fontSize: 15, fontWeight: 600 }}>Save changes</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+<script>
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("sw.js").catch(() => {});
+    });
+  }
+</script>
+</body>
+</html>
